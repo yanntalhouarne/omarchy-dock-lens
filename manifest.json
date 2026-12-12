@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.yanntalhouarne.dock-lens",
+  "name": "DockLens",
+  "version": "1.0.0",
+  "author": "Yann Talhouarne",
+  "license": "MIT",
+  "description": "Docker & Podman cockpit for Omarchy: local and remote SSH hosts, live CPU/RAM bars, Compose stacks, inline logs, 1-click shells, and guarded container lifecycle controls",
+  "homepage": "https://github.com/yanntalhouarne/omarchy-dock-lens",
+  "repository": "https://github.com/yanntalhouarne/omarchy-dock-lens",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "DockLens",
+    "description": "Monitor and manage local Docker, rootless Podman, and remote SSH container hosts with live CPU/RAM meters, Compose stacks, inline logs, port links, and guarded actions",
+    "category": "Development",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "settings": {
+    "defaults": {
+      "refreshIntervalSec": 15,
+      "showBarStats": true,
+      "readOnlyMode": false,
+      "showStopped": true,
+      "logLines": 80
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Background poll interval (seconds)",
+        "description": "How often DockLens refreshes container counts and health indicators while closed.",
+        "defaultValue": 15,
+        "min": 8,
+        "max": 120
+      },
+      {
+        "key": "showBarStats",
+        "type": "boolean",
+        "label": "Show running container count in bar",
+        "description": "Display a compact running/total container count beside the DockLens icon on horizontal bars.",
+        "defaultValue": true
+      },
+      {
+        "key": "readOnlyMode",
+        "type": "boolean",
+        "label": "Read-only UI mode",
+        "description": "Hide start, stop, restart, and prune controls for monitoring-only usage.",
+        "defaultValue": false
+      },
+      {
+        "key": "showStopped",
+        "type": "boolean",
+        "label": "Include stopped containers by default",
+        "description": "Show exited and created containers alongside running ones in the Containers tab.",
+        "defaultValue": true
+      },
+      {
+        "key": "logLines",
+        "type": "integer",
+        "label": "Inline log tail lines",
+        "description": "Number of recent log lines loaded in the inline Logs drawer.",
+        "defaultValue": 80,
+        "min": 20,
+        "max": 200
+      }
+    ]
+  }
+}
