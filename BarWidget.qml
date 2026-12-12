@@ -16,11 +16,11 @@ BarWidget {
   property bool demoMode: false
 
   // Settings (persisted by Omarchy plugin runtime)
-  readonly property int refreshIntervalSec: Math.max(8, Math.min(120, Number(pluginSettings.refreshIntervalSec) || 15))
-  readonly property bool showBarStats: pluginSettings.showBarStats !== undefined ? Boolean(pluginSettings.showBarStats) : true
-  readonly property bool readOnlyMode: Boolean(pluginSettings.readOnlyMode)
-  readonly property bool showStopped: pluginSettings.showStopped !== undefined ? Boolean(pluginSettings.showStopped) : true
-  readonly property int logLines: Math.max(20, Math.min(200, Number(pluginSettings.logLines) || 80))
+  readonly property int refreshIntervalSec: Math.max(8, Math.min(120, Math.round(Number(setting("refreshIntervalSec", 15)) || 15)))
+  readonly property bool showBarStats: setting("showBarStats", false) === true
+  readonly property bool readOnlyMode: setting("readOnlyMode", false) === true
+  readonly property bool showStopped: setting("showStopped", true) !== false
+  readonly property int logLines: Math.max(20, Math.min(200, Math.round(Number(setting("logLines", 80)) || 80)))
 
   // Live runtime state
   property var hostsList: []
@@ -54,43 +54,30 @@ BarWidget {
   property bool toastIsError: false
 
   readonly property var demoData: demoMode ? Model.buildDemoState() : null
-  readonly property var effectiveHosts: demoMode ? demoData.hosts : hostsList
-  readonly property var effectiveContainers: demoMode ? demoData.containers : containersList
-  readonly property var effectiveStacks: demoMode ? demoData.stacks : stacksList
-  readonly property var effectiveImages: demoMode ? demoData.images : imagesList
-  readonly property var effectiveStorage: demoMode ? demoData.storage : storageInfo
-  readonly property var effectiveSummary: demoMode ? demoData.summary : summaryInfo
-  readonly property var effectiveSshAliases: demoMode ? demoData.sshAliases : sshAliases
+  readonly property var effectiveHosts: (demoMode && demoData) ? demoData.hosts : hostsList
+  readonly property var effectiveContainers: (demoMode && demoData) ? demoData.containers : containersList
+  readonly property var effectiveStacks: (demoMode && demoData) ? demoData.stacks : stacksList
+  readonly property var effectiveImages: (demoMode && demoData) ? demoData.images : imagesList
+  readonly property var effectiveStorage: (demoMode && demoData) ? demoData.storage : storageInfo
+  readonly property var effectiveSummary: (demoMode && demoData) ? demoData.summary : summaryInfo
+  readonly property var effectiveSshAliases: (demoMode && demoData) ? demoData.sshAliases : sshAliases
 
   readonly property string healthState: Model.computeHealthState(effectiveSummary, effectiveHosts)
-  readonly property string helperPath: Qt.resolvedUrl("helpers/dock_helper.py").toString().replace(/^file:\/\//, "")
-
-  readonly property color fgCol: Commons.Color.bar.text
-  readonly property color mutedCol: Commons.Color.muted
-  readonly property color accentCol: Commons.Color.accent
-  readonly property color warnCol: Commons.Color.warning
-  readonly property color critCol: Commons.Color.urgent
-
-  readonly property color indicatorColor: {
-    if (healthState === "error") return critCol
-    if (healthState === "warn") return warnCol
-    return fgCol
+  readonly property int runningCount: (effectiveSummary && Number(effectiveSummary.runningCount)) ? Number(effectiveSummary.runningCount) : 0
+  readonly property string pluginDir: {
+    var u = String(Qt.resolvedUrl("."))
+    if (u.indexOf("file://") === 0) u = u.slice(7)
+    return u.replace(/\/+$/, "")
   }
+  readonly property string helperPath: pluginDir + "/helpers/dock_helper.py"
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
 
   Commons.Translations {
     id: strings
     directory: Qt.resolvedUrl("i18n").toString()
   }
-
-  tooltipText: Model.buildBarTooltip(effectiveSummary, effectiveHosts, {
-    title: strings.t("plugin.name"),
-    running: strings.t("tooltip.running"),
-    hosts: strings.t("tooltip.hosts"),
-    unhealthy: strings.t("tooltip.unhealthy"),
-    offlineHosts: strings.t("tooltip.offlineHosts"),
-    empty: strings.t("tooltip.empty"),
-    hint: strings.t("tooltip.hint")
-  })
 
   function _showToast(msg, isErr) {
     toastText = String(msg || "")
@@ -459,7 +446,7 @@ BarWidget {
           root.lastError = ""
           var lbl = (d.host && d.host.label) ? d.host.label : "SSH host"
           root._showToast(strings.t("toast.hostSaved").arg(lbl), false)
-          if (panelLoader.item) panelLoader.item.onHostSaved()
+          panel.onHostSaved()
           root.refreshSnapshot(true)
         } else {
           root.lastError = (d && d.error) ? String(d.error) : strings.t("error.requestFailed")
@@ -504,135 +491,117 @@ BarWidget {
     }
   }
 
-  // ==================== BAR INDICATOR ====================
-  Item {
-    id: barItem
-    implicitWidth: root.barVertical ? Style.space(24) : barRow.implicitWidth + Style.space(8)
-    implicitHeight: root.barVertical ? barCol.implicitHeight + Style.space(6) : Style.space(22)
+  // ==================== COMPACT BAR INDICATOR ====================
+  WidgetButton {
+    id: button
+    bar: root.bar
+    text: ""
+    labelVisible: false
+    hasVisualContent: true
+    fixedWidth: root.vertical ? -1 : Math.ceil(barRow.implicitWidth + Style.spaceReal(9))
+    fixedHeight: root.vertical ? Math.ceil(barRow.implicitHeight + Style.spaceReal(7)) : -1
+    tooltipText: Model.buildBarTooltip(root.effectiveSummary, root.effectiveHosts, {
+      title: strings.t("plugin.name"),
+      running: strings.t("tooltip.running"),
+      hosts: strings.t("tooltip.hosts"),
+      unhealthy: strings.t("tooltip.unhealthy"),
+      offlineHosts: strings.t("tooltip.offlineHosts"),
+      empty: strings.t("tooltip.empty"),
+      hint: strings.t("tooltip.hint")
+    })
+
+    onPressed: function(mouseButton) {
+      if (mouseButton === Qt.MiddleButton) {
+        root.refreshSnapshot(true)
+      } else if (mouseButton === Qt.RightButton) {
+        if (root.popupOpen && root.activeTab === "stacks") root.close()
+        else root.open("stacks")
+      } else {
+        if (root.popupOpen) root.close()
+        else root.open("containers")
+      }
+    }
 
     Row {
       id: barRow
-      visible: !root.barVertical
       anchors.centerIn: parent
       spacing: Style.space(5)
 
-      Rectangle {
-        visible: root.healthState === "warn" || root.healthState === "error"
-        width: Style.space(6)
-        height: Style.space(6)
-        radius: width / 2
-        color: root.healthState === "error" ? root.critCol : root.warnCol
-        anchors.verticalCenter: parent.verticalCenter
-      }
-
       DockLensIcon {
-        width: Style.space(14)
-        height: Style.space(14)
-        iconColor: root.indicatorColor
+        id: barIcon
+        width: Math.max(15, Math.round(Style.font.body + 2))
+        height: width
         anchors.verticalCenter: parent.verticalCenter
-      }
-
-      PlainText {
-        visible: root.showBarStats && (Number(root.effectiveSummary.hostsOnline) || 0) > 0
-        text: (Number(root.effectiveSummary.runningCount) || 0) + "/" + (Number(root.effectiveSummary.totalCount) || 0)
-        color: root.fgCol
-        font.family: Style.font.family
-        font.pixelSize: Style.font.bodySmall
-        font.bold: true
-        anchors.verticalCenter: parent.verticalCenter
-      }
-    }
-
-    Column {
-      id: barCol
-      visible: root.barVertical
-      anchors.centerIn: parent
-      spacing: Style.space(2)
-
-      DockLensIcon {
-        width: Style.space(14)
-        height: Style.space(14)
-        iconColor: root.indicatorColor
-        anchors.horizontalCenter: parent.horizontalCenter
-      }
-
-      PlainText {
-        visible: root.showBarStats && (Number(root.effectiveSummary.hostsOnline) || 0) > 0
-        text: String(Number(root.effectiveSummary.runningCount) || 0)
-        color: root.fgCol
-        font.family: Style.font.family
-        font.pixelSize: Math.max(9, Style.font.caption - 1)
-        font.bold: true
-        anchors.horizontalCenter: parent.horizontalCenter
-      }
-    }
-
-    MouseArea {
-      anchors.fill: parent
-      acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-      cursorShape: Qt.PointingHandCursor
-      onClicked: function(mouse) {
-        if (mouse.button === Qt.MiddleButton) {
-          root.refreshSnapshot(true)
-        } else if (mouse.button === Qt.RightButton) {
-          if (root.popupOpen && root.activeTab === "stacks") root.close()
-          else root.open("stacks")
-        } else {
-          if (root.popupOpen) root.close()
-          else root.open("containers")
+        iconColor: {
+          if (root.healthState === "error") return Commons.Color.urgent
+          if (root.healthState === "warn") return Commons.Color.warning
+          if (root.runningCount > 0) return Commons.Color.accent
+          return root.bar ? root.bar.barForeground : Commons.Color.foreground
         }
+      }
+
+      PlainText {
+        visible: root.showBarStats && !root.vertical && (Number(root.effectiveSummary.hostsOnline) || 0) > 0
+        text: root.runningCount + "/" + (Number(root.effectiveSummary.totalCount) || 0)
+        color: root.bar ? root.bar.barForeground : Commons.Color.foreground
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Math.max(10, Math.round(Style.font.bodySmall))
+        font.bold: true
+        anchors.verticalCenter: parent.verticalCenter
       }
     }
   }
 
   // ==================== KEYBOARD PANEL POPUP ====================
   KeyboardPanel {
-    id: panel
+    id: popup
+    anchorItem: root
+    bar: root.bar
+    owner: root
     open: root.popupOpen
-    anchorItem: barItem
-    onDismissed: root.close()
+    focusTarget: panel.defaultFocusTarget
+    contentWidth: popup.fittedContentWidth(Style.space(544))
+    contentHeight: popup.fittedContentHeight(panel.implicitHeight)
 
-    Loader {
-      id: panelLoader
-      active: panel.open
-      sourceComponent: DockPanelContent {
-        strings: strings
-        open: panel.open
-        activeTab: root.activeTab
-        readOnlyMode: root.readOnlyMode
-        showStoppedDefault: root.showStopped
-        hostsList: root.effectiveHosts
-        containersList: root.effectiveContainers
-        stacksList: root.effectiveStacks
-        imagesList: root.effectiveImages
-        storageInfo: root.effectiveStorage
-        summaryInfo: root.effectiveSummary
-        sshAliases: root.effectiveSshAliases
-        loadingSnapshot: root.loadingSnapshot
-        busyAction: root.busyAction
-        savingHost: root.savingHost
-        lastError: root.lastError
-        logsContainer: root.logsContainer
-        loadingLogs: root.loadingLogs
-        logsText: root.logsText
-        logsError: root.logsError
-        toastText: root.toastText
-        toastIsError: root.toastIsError
+    DockPanelContent {
+      id: panel
+      width: parent.width
+      strings: strings
+      open: root.popupOpen
+      activeTab: root.activeTab
+      readOnlyMode: root.readOnlyMode
+      showStoppedDefault: root.showStopped
+      hostsList: root.effectiveHosts
+      containersList: root.effectiveContainers
+      stacksList: root.effectiveStacks
+      imagesList: root.effectiveImages
+      storageInfo: root.effectiveStorage
+      summaryInfo: root.effectiveSummary
+      sshAliases: root.effectiveSshAliases
+      loadingSnapshot: root.loadingSnapshot
+      busyAction: root.busyAction
+      savingHost: root.savingHost
+      lastError: root.lastError
+      logsContainer: root.logsContainer
+      loadingLogs: root.loadingLogs
+      logsText: root.logsText
+      logsError: root.logsError
+      toastText: root.toastText
+      toastIsError: root.toastIsError
 
-        onTabSelected: function(tab) { root.activeTab = tab }
-        onCloseRequested: root.close()
-        onRefreshRequested: root.refreshSnapshot(true)
-        onOpenLogsRequested: function(c) { root.openLogs(c) }
-        onCloseLogsRequested: root.closeLogs()
-        onOpenShellRequested: function(c) { root.openShell(c) }
-        onOpenPortRequested: function(pb) { root.openPort(pb) }
-        onCopyRequested: function(txt) { root.copyToClipboard(txt) }
-        onContainerActionRequested: function(c, act) { root.runContainerAction(c, act) }
-        onStackActionRequested: function(st, act) { root.runStackAction(st, act) }
-        onPruneRequested: function(hid) { root.runPrune(hid) }
-        onSaveHostRequested: function(hid, lbl, tgt, eng) { root.saveRemoteHost(hid, lbl, tgt, eng) }
-        onRemoveHostRequested: function(hid, lbl) { root.removeRemoteHost(hid, lbl) }
-      }
+      onTabSelected: function(tab) { root.activeTab = tab }
+      onCloseRequested: root.close()
+      onRefreshRequested: root.refreshSnapshot(true)
+      onOpenLogsRequested: function(c) { root.openLogs(c) }
+      onCloseLogsRequested: root.closeLogs()
+      onOpenShellRequested: function(c) { root.openShell(c) }
+      onOpenPortRequested: function(pb) { root.openPort(pb) }
+      onCopyRequested: function(txt) { root.copyToClipboard(txt) }
+      onContainerActionRequested: function(c, act) { root.runContainerAction(c, act) }
+      onStackActionRequested: function(st, act) { root.runStackAction(st, act) }
+      onPruneRequested: function(hid) { root.runPrune(hid) }
+      onSaveHostRequested: function(hid, lbl, tgt, eng) { root.saveRemoteHost(hid, lbl, tgt, eng) }
+      onRemoveHostRequested: function(hid, lbl) { root.removeRemoteHost(hid, lbl) }
     }
   }
 }

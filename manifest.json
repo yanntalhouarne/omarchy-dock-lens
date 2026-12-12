@@ -24,7 +24,7 @@
   "settings": {
     "defaults": {
       "refreshIntervalSec": 15,
-      "showBarStats": true,
+      "showBarStats": false,
       "readOnlyMode": false,
       "showStopped": true,
       "logLines": 80
@@ -44,7 +44,7 @@
         "type": "boolean",
         "label": "Show running container count in bar",
         "description": "Display a compact running/total container count beside the DockLens icon on horizontal bars.",
-        "defaultValue": true
+        "defaultValue": false
       },
       {
         "key": "readOnlyMode",
