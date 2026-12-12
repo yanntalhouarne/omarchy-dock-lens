@@ -14,6 +14,7 @@ import concurrent.futures
 import json
 import os
 import re
+import selectors
 import shlex
 import shutil
 import stat
@@ -267,19 +268,20 @@ def is_valid_ssh_target(raw: str) -> bool:
 
 
 def _read_remote_hosts(hosts_path: str = HOSTS_PATH) -> list[dict[str, Any]]:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(hosts_path, flags)
     except OSError:
         return []
     try:
         st = os.fstat(fd)
-        if (
-            not stat.S_ISREG(st.st_mode)
-            or st.st_uid != os.getuid()
-            or (st.st_mode & 0o077) != 0
-            or st.st_size > 32768
-        ):
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 32768:
+            return []
+        if (st.st_mode & 0o077) != 0:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
             return []
         with os.fdopen(fd, "r", encoding="utf-8") as fh:
             fd = -1
@@ -373,22 +375,124 @@ def build_remote_ssh_argv(target: str, remote_args: list[str], connect_timeout: 
     ]
 
 
-def _run_cmd(argv: list[str], timeout: float = 5.5, max_bytes: int = MAX_OUTPUT_BYTES) -> tuple[int, str, str]:
+def _terminate_and_reap(proc: subprocess.Popen[bytes]) -> None:
     try:
-        res = subprocess.run(
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=2.0)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _run_cmd(
+    argv: list[str],
+    timeout: float = 5.5,
+    max_bytes: int = MAX_OUTPUT_BYTES,
+    max_err_bytes: int = 16384,
+) -> tuple[int, str, str]:
+    """
+    Execute a child process while streaming stdout/stderr with strict per-stream
+    byte caps and a wall-clock deadline. Terminates and reaps the child immediately
+    on overflow or timeout instead of buffering unbounded output in memory.
+    """
+    try:
+        proc = subprocess.Popen(
             argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=max(0.5, float(timeout)),
-            check=False,
         )
-        out = res.stdout[:max_bytes].decode("utf-8", errors="replace")
-        err = res.stderr[:16384].decode("utf-8", errors="replace")
-        return res.returncode, out, err
-    except subprocess.TimeoutExpired:
-        return 124, "", "Command timed out."
     except OSError as exc:
         return 127, "", clean_text(str(exc), 140)
+
+    assert proc.stdout is not None and proc.stderr is not None
+    sel = selectors.DefaultSelector()
+    out_fd = proc.stdout.fileno()
+    err_fd = proc.stderr.fileno()
+    os.set_blocking(out_fd, False)
+    os.set_blocking(err_fd, False)
+    sel.register(out_fd, selectors.EVENT_READ, "out")
+    sel.register(err_fd, selectors.EVENT_READ, "err")
+
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    out_len = 0
+    err_len = 0
+    overflow_stream = ""
+    timed_out = False
+    deadline = time.monotonic() + max(0.3, float(timeout))
+
+    try:
+        while sel.get_map():
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                timed_out = True
+                break
+            events = sel.select(timeout=min(0.25, rem))
+            if not events:
+                if proc.poll() is not None:
+                    # Drain any final readable bytes without blocking
+                    events = sel.select(timeout=0)
+                    if not events:
+                        break
+                else:
+                    continue
+            for key, _mask in events:
+                fd = key.fileobj
+                tag = key.data
+                try:
+                    chunk = os.read(fd, 16384)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    sel.unregister(fd)
+                    continue
+                if tag == "out":
+                    if out_len + len(chunk) > max_bytes:
+                        overflow_stream = "stdout"
+                        break
+                    out_chunks.append(chunk)
+                    out_len += len(chunk)
+                else:
+                    if err_len + len(chunk) > max_err_bytes:
+                        overflow_stream = "stderr"
+                        break
+                    err_chunks.append(chunk)
+                    err_len += len(chunk)
+            if overflow_stream:
+                break
+
+        if timed_out:
+            _terminate_and_reap(proc)
+            return 124, "", "Command timed out."
+        if overflow_stream:
+            _terminate_and_reap(proc)
+            return 122, "", f"Engine {overflow_stream} exceeded safety size limit."
+
+        rem = max(0.2, deadline - time.monotonic())
+        try:
+            rc = proc.wait(timeout=rem)
+        except subprocess.TimeoutExpired:
+            _terminate_and_reap(proc)
+            return 124, "", "Command timed out."
+
+        return (
+            rc,
+            b"".join(out_chunks).decode("utf-8", errors="replace"),
+            b"".join(err_chunks).decode("utf-8", errors="replace"),
+        )
+    finally:
+        sel.close()
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            _terminate_and_reap(proc)
 
 
 def _run_engine(

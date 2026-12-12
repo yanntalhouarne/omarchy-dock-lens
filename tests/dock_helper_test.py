@@ -148,6 +148,28 @@ class DockHelperTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             DH.build_remote_ssh_argv("-oProxyCommand=evil", ["docker", "ps"])
 
+    def test_streaming_byte_limit_kills_child_and_reports_error(self) -> None:
+        # Overflow stdout must terminate child cleanly and return bounded error (rc=122)
+        rc, out, err = DH._run_cmd(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'A' * 65536); sys.stdout.buffer.flush()"],
+            timeout=5.0,
+            max_bytes=1024,
+        )
+        self.assertEqual(rc, 122)
+        self.assertEqual(out, "")
+        self.assertIn("safety size limit", err)
+
+        # Overflow stderr must also terminate child cleanly
+        rc2, out2, err2 = DH._run_cmd(
+            [sys.executable, "-c", "import sys; sys.stderr.buffer.write(b'E' * 65536); sys.stderr.buffer.flush()"],
+            timeout=5.0,
+            max_bytes=4096,
+            max_err_bytes=512,
+        )
+        self.assertEqual(rc2, 122)
+        self.assertEqual(out2, "")
+        self.assertIn("stderr", err2)
+
     def test_cli_snapshot_and_rejects_invalid_container_actions(self) -> None:
         res = subprocess.run(
             [sys.executable, "-B", str(HELPER_PATH), "snapshot"],
